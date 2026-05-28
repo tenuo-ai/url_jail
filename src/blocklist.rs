@@ -93,6 +93,14 @@ fn is_ipv6_blocked(ip: Ipv6Addr, policy: Policy) -> Option<&'static str> {
         }
     }
 
+    // Check for 6to4 (2002::/16) and NAT64 (64:ff9b::/96, 64:ff9b:1::/48) which
+    // embed an IPv4 address that the kernel routes to on 6to4 / NAT64 hosts.
+    if let Some(ipv4) = embedded_transition_ipv4(ip) {
+        if !ipv4.is_unspecified() {
+            return is_ipv4_blocked(ipv4, policy);
+        }
+    }
+
     // is_unicast_link_local is unstable, so we check manually
     if is_ipv6_link_local(ip) {
         return Some("link-local address (fe80::/10) - blocked in all policies");
@@ -124,6 +132,39 @@ fn is_metadata_ipv4(ip: Ipv4Addr) -> bool {
     false
 }
 
+/// Extract the embedded IPv4 from 6to4 (2002::/16) and NAT64 (64:ff9b::/96 and
+/// 64:ff9b:1::/48, RFC 8215) IPv6 transition prefixes.
+///
+/// IPv4-mapped and IPv4-compatible addresses are handled separately via
+/// `Ipv6Addr::to_ipv4_mapped` and the `::/96` segment check; this covers the
+/// remaining transition families that embed a private IPv4 the host can route to.
+fn embedded_transition_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = ip.segments();
+
+    // 6to4: 2002:WWXX:YYZZ::/16 -> WW.XX.YY.ZZ (second + third 16-bit words)
+    if s[0] == 0x2002 {
+        return Some(Ipv4Addr::new(
+            (s[1] >> 8) as u8,
+            s[1] as u8,
+            (s[2] >> 8) as u8,
+            s[2] as u8,
+        ));
+    }
+
+    // NAT64 well-known 64:ff9b::/96 and NAT64-discovery 64:ff9b:1::/48: the
+    // embedded IPv4 lives in the low 32 bits.
+    if s[0] == 0x64 && s[1] == 0xff9b && (s[2] == 0 || s[2] == 1) && s[3] == 0 && s[4] == 0 {
+        return Some(Ipv4Addr::new(
+            (s[6] >> 8) as u8,
+            s[6] as u8,
+            (s[7] >> 8) as u8,
+            s[7] as u8,
+        ));
+    }
+
+    None
+}
+
 /// Check if IPv6 is a cloud metadata endpoint.
 fn is_metadata_ipv6(ip: Ipv6Addr) -> bool {
     // AWS: fd00:ec2::254
@@ -133,6 +174,11 @@ fn is_metadata_ipv6(ip: Ipv6Addr) -> bool {
     }
 
     if let Some(ipv4) = ip.to_ipv4_mapped() {
+        return is_metadata_ipv4(ipv4);
+    }
+
+    // 6to4 / NAT64 wrapper of a metadata IPv4 (e.g. 169.254.169.254).
+    if let Some(ipv4) = embedded_transition_ipv4(ip) {
         return is_metadata_ipv4(ipv4);
     }
 
@@ -520,5 +566,43 @@ mod tests {
         // Directed broadcast (e.g., 192.168.1.255 for 192.168.1.0/24)
         // These are private, so blocked by PublicOnly anyway
         assert!(is_ip_blocked("192.168.1.255".parse().unwrap(), Policy::PublicOnly).is_some());
+    }
+
+    #[test]
+    fn test_6to4_transition_blocked() {
+        // 2002::/16 encodes IPv4 in the second + third 16-bit words.
+        // 2002:7f00:0001:: -> 127.0.0.1
+        assert!(is_ip_blocked("2002:7f00:0001::".parse().unwrap(), Policy::PublicOnly).is_some());
+        // 2002:0a00:0001:: -> 10.0.0.1
+        assert!(is_ip_blocked("2002:0a00:0001::".parse().unwrap(), Policy::PublicOnly).is_some());
+        // 2002:c0a8:0001:: -> 192.168.0.1
+        assert!(is_ip_blocked("2002:c0a8:0001::".parse().unwrap(), Policy::PublicOnly).is_some());
+        // 2002:a9fe:a9fe:: -> 169.254.169.254 (cloud metadata), blocked by both policies
+        assert!(is_ip_blocked("2002:a9fe:a9fe::".parse().unwrap(), Policy::PublicOnly).is_some());
+        assert!(is_ip_blocked("2002:a9fe:a9fe::".parse().unwrap(), Policy::AllowPrivate).is_some());
+    }
+
+    #[test]
+    fn test_nat64_transition_blocked() {
+        // NAT64 well-known 64:ff9b::/96 embeds IPv4 in the low 32 bits.
+        // 64:ff9b::7f00:1 -> 127.0.0.1
+        assert!(is_ip_blocked("64:ff9b::7f00:1".parse().unwrap(), Policy::PublicOnly).is_some());
+        // 64:ff9b::a00:1 -> 10.0.0.1
+        assert!(is_ip_blocked("64:ff9b::a00:1".parse().unwrap(), Policy::PublicOnly).is_some());
+        // 64:ff9b::a9fe:a9fe -> 169.254.169.254 (cloud metadata)
+        assert!(is_ip_blocked("64:ff9b::a9fe:a9fe".parse().unwrap(), Policy::PublicOnly).is_some());
+        assert!(is_ip_blocked("64:ff9b::a9fe:a9fe".parse().unwrap(), Policy::AllowPrivate).is_some());
+        // NAT64-discovery 64:ff9b:1::/48 (RFC 8215)
+        assert!(is_ip_blocked("64:ff9b:1::7f00:1".parse().unwrap(), Policy::PublicOnly).is_some());
+        assert!(is_ip_blocked("64:ff9b:1::a9fe:a9fe".parse().unwrap(), Policy::PublicOnly).is_some());
+    }
+
+    #[test]
+    fn test_transition_prefix_public_ipv4_still_allowed() {
+        // 6to4 / NAT64 wrappers of a PUBLIC IPv4 (8.8.8.8) must remain dialable.
+        // 2002:0808:0808:: -> 8.8.8.8
+        assert!(is_ip_blocked("2002:0808:0808::".parse().unwrap(), Policy::PublicOnly).is_none());
+        // 64:ff9b::808:808 -> 8.8.8.8
+        assert!(is_ip_blocked("64:ff9b::808:808".parse().unwrap(), Policy::PublicOnly).is_none());
     }
 }
