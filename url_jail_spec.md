@@ -239,8 +239,6 @@ result = validate_custom_sync("https://example.com/", policy)
 
 ### IP Blocklist - Blocked by `PublicOnly` (Default)
 
-| Range | Description |
-|-------|-------------|
 Every address that the IANA IPv4 and IPv6 Special-Purpose Address Registries
 do not list as globally reachable, including:
 
@@ -259,6 +257,7 @@ do not list as globally reachable, including:
 | `240.0.0.0/4` | Reserved, including broadcast |
 | `fc00::/7` | Private (IPv6 ULA) |
 | `100::/64` | Discard-only |
+| `100:0:0:1::/64` | Dummy IPv6 prefix |
 | `2001::/23` | IETF protocol assignments (except the globally reachable ones) |
 | `2001:db8::/32`, `3fff::/20` | Documentation |
 | `5f00::/16` | Segment routing |

@@ -166,6 +166,7 @@ fn non_public_ipv6(ip: Ipv6Addr) -> Option<&'static str> {
     let s = ip.segments();
     match s {
         [0x100, 0, 0, 0, ..] => Some("discard-only address (100::/64) - not publicly routable"),
+        [0x100, 0, 0, 1, ..] => Some("dummy IPv6 prefix (100:0:0:1::/64) - not publicly routable"),
         [0x2001, 0xdb8, ..] => {
             Some("documentation address (2001:db8::/32) - not publicly routable")
         }
@@ -190,6 +191,7 @@ fn is_global_ietf_assignment(ip: Ipv6Addr) -> bool {
     let bits = u128::from(ip);
     bits == 0x2001_0001_0000_0000_0000_0000_0000_0001 // Port Control Protocol anycast
         || bits == 0x2001_0001_0000_0000_0000_0000_0000_0002 // TURN anycast
+        || bits == 0x2001_0001_0000_0000_0000_0000_0000_0003 // DNS-SD SRP anycast
         || s[1] == 3 // AMT (2001:3::/32)
         || (s[1] == 4 && s[2] == 0x112) // AS112-v6 (2001:4:112::/48)
         || (0x20..=0x3f).contains(&s[1]) // ORCHIDv2 and DRIP (2001:20::/27)
@@ -631,24 +633,19 @@ mod tests {
 
     #[test]
     fn test_redteam_cgnat_range() {
-        // 100.64.0.0/10 (Carrier-Grade NAT) - should this be blocked?
-        // Currently NOT in our blocklist - document this behavior
+        // 100.64.0.0/10 (shared address space) is not globally reachable.
         let cgnat: IpAddr = "100.64.0.1".parse().unwrap();
-        // CGNAT is not private per RFC 1918, but is shared address space
-        // We don't block it by default - users can add with PolicyBuilder
-        let result = is_ip_blocked(cgnat, Policy::PublicOnly);
-        // Document current behavior (not blocked)
-        assert!(result.is_none() || result.is_some());
+        assert!(is_ip_blocked(cgnat, Policy::PublicOnly).is_some());
+        assert!(is_ip_blocked(cgnat, Policy::AllowPrivate).is_none());
     }
 
     // ==================== RED TEAM: Broadcast Addresses ====================
 
     #[test]
     fn test_redteam_broadcast_addresses() {
-        // Limited broadcast
+        // Limited broadcast is in 240.0.0.0/4.
         let limited: IpAddr = "255.255.255.255".parse().unwrap();
-        // We don't specifically block broadcast, but it's not useful for SSRF
-        let _ = is_ip_blocked(limited, Policy::PublicOnly);
+        assert!(is_ip_blocked(limited, Policy::PublicOnly).is_some());
 
         // Directed broadcast (e.g., 192.168.1.255 for 192.168.1.0/24)
         // These are private, so blocked by PublicOnly anyway
@@ -755,6 +752,10 @@ mod tests {
     fn test_public_only_rejects_non_global_ipv6() {
         for ip in [
             "100::1",
+            "100::ffff:ffff:ffff:ffff",
+            "100:0:0:1::",
+            "100:0:0:1:ffff:ffff:ffff:ffff",
+            "2001:1::4",
             "2001:2::1",
             "2001:db8::1",
             "3fff::1",
@@ -775,6 +776,8 @@ mod tests {
         for ip in [
             "2001:1::1",
             "2001:1::2",
+            "2001:1::3",
+            "100:0:0:2::1",
             "2001:3::1",
             "2001:4:112::1",
             "2001:20::1",
