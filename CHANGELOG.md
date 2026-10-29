@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `64:ff9b::/96`, Teredo `2001::/32`) are checked against the embedded IPv4
   address in every policy. The local-use NAT64 prefix `64:ff9b:1::/48` is
   blocked in every policy.
+- 0.1.x is no longer supported. Upgrade to 0.2.1 or later.
 
 ## [0.3.0] - 2026-12-02
 
