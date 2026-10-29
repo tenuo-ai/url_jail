@@ -97,6 +97,27 @@ class TestValidateSync:
         with pytest.raises(SsrfBlocked):
             validate_sync("http://[::]/", Policy.PUBLIC_ONLY)
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://100.64.0.1/",
+            "http://198.18.0.1/",
+            "http://192.0.2.1/",
+            "http://[2002:7f00:1::]/",
+            "http://[64:ff9b::a00:1]/",
+            "http://[2001:db8::1]/",
+        ],
+    )
+    def test_blocks_non_global_addresses(self, url):
+        """PUBLIC_ONLY should reject addresses that are not globally reachable."""
+        with pytest.raises(SsrfBlocked):
+            validate_sync(url, Policy.PUBLIC_ONLY)
+
+    def test_allows_shared_address_space_with_allow_private(self):
+        """Shared address space (100.64.0.0/10) is allowed with ALLOW_PRIVATE."""
+        result = validate_sync("http://100.64.0.1/", Policy.ALLOW_PRIVATE)
+        assert result.ip == "100.64.0.1"
+
 
 class TestInvalidUrls:
     """Tests for invalid URL handling."""

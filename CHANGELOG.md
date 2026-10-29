@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `Policy::PublicOnly` now accepts only globally reachable addresses, following
+  the IANA IPv4 and IPv6 Special-Purpose Address Registries. Previously it
+  rejected only RFC 1918, unique-local, loopback and link-local addresses, so
+  other non-public ranges such as shared address space (`100.64.0.0/10`) and
+  benchmarking (`198.18.0.0/15`) were accepted.
+- IPv6 addresses that embed an IPv4 address (6to4 `2002::/16`, NAT64
+  `64:ff9b::/96`, Teredo `2001::/32`) are checked against the embedded IPv4
+  address in every policy. The local-use NAT64 prefix `64:ff9b:1::/48` is
+  blocked in every policy.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added
@@ -28,7 +40,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python control-flow exceptions propagate; observation waits release the GIL so background Python connections can be detected
 - Cancelled verification aborts its listener; asynchronous callbacks are rejected by the synchronous Python API
 - Release builds use explicit runners, retain generated wheel metadata, and verify package/tag versions
-
 
 ## [0.2.0] - 2026-01-11
 

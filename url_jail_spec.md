@@ -241,10 +241,34 @@ result = validate_custom_sync("https://example.com/", policy)
 
 | Range | Description |
 |-------|-------------|
+Every address that the IANA IPv4 and IPv6 Special-Purpose Address Registries
+do not list as globally reachable, including:
+
+| Range | Description |
+|-------|-------------|
+| `0.0.0.0/8` | "This network" |
 | `10.0.0.0/8` | Private (Class A) |
+| `100.64.0.0/10` | Shared address space (carrier-grade NAT) |
 | `172.16.0.0/12` | Private (Class B) |
+| `192.0.0.0/24` | IETF protocol assignments (except `192.0.0.9`, `192.0.0.10`) |
+| `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` | Documentation |
+| `192.88.99.0/24` | Deprecated 6to4 relay anycast |
 | `192.168.0.0/16` | Private (Class C) |
+| `198.18.0.0/15` | Benchmarking |
+| `224.0.0.0/4` | Multicast |
+| `240.0.0.0/4` | Reserved, including broadcast |
 | `fc00::/7` | Private (IPv6 ULA) |
+| `100::/64` | Discard-only |
+| `2001::/23` | IETF protocol assignments (except the globally reachable ones) |
+| `2001:db8::/32`, `3fff::/20` | Documentation |
+| `5f00::/16` | Segment routing |
+| `fec0::/10` | Deprecated site-local |
+| `ff00::/8` | Multicast |
+
+IPv6 addresses that embed an IPv4 address (`::ffff:0:0/96`, `::/96`,
+`2002::/16`, `64:ff9b::/96`, `2001::/32`) are also checked against the
+embedded address. `64:ff9b:1::/48` is blocked in both policies, because the
+position of the embedded address depends on the operator's prefix length.
 
 ### IP Encoding Rejected
 

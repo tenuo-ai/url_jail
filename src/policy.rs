@@ -27,7 +27,9 @@
 /// This enum is `Copy` and immutable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Policy {
-    /// Block private IPs, loopback, link-local, and metadata endpoints.
+    /// Allow only globally reachable IPs: block private and every other range
+    /// the IANA special-purpose registries list as not globally reachable,
+    /// plus loopback, link-local, and metadata endpoints.
     ///
     /// This is the default and recommended for most use cases where you're
     /// fetching URLs from untrusted sources (user input, webhooks, etc.).

@@ -52,11 +52,40 @@ fn is_ipv4_blocked(ip: Ipv4Addr, policy: Policy) -> Option<&'static str> {
         return Some("cloud metadata endpoint - blocked in all policies");
     }
 
-    if policy == Policy::PublicOnly && ip.is_private() {
-        return Some("private address - use AllowPrivate policy to permit");
+    if policy == Policy::PublicOnly {
+        return non_public_ipv4(ip);
     }
 
     None
+}
+
+/// Why `ip` is not globally reachable, for the ranges not already blocked in
+/// all policies. Follows the IANA IPv4 Special-Purpose Address Registry.
+fn non_public_ipv4(ip: Ipv4Addr) -> Option<&'static str> {
+    let [a, b, c, d] = ip.octets();
+    match (a, b, c) {
+        (10, _, _) | (172, 16..=31, _) | (192, 168, _) => {
+            Some("private address - use AllowPrivate policy to permit")
+        }
+        (0, _, _) => Some("\"this network\" address (0.0.0.0/8) - not publicly routable"),
+        (100, 64..=127, _) => {
+            Some("shared address space (100.64.0.0/10) - use AllowPrivate policy to permit")
+        }
+        // 192.0.0.9 and 192.0.0.10 are globally reachable anycast services.
+        (192, 0, 0) if d != 9 && d != 10 => {
+            Some("IETF protocol assignment (192.0.0.0/24) - not publicly routable")
+        }
+        (192, 0, 2) | (198, 51, 100) | (203, 0, 113) => {
+            Some("documentation address - not publicly routable")
+        }
+        (192, 88, 99) => Some("deprecated 6to4 relay anycast (192.88.99.0/24)"),
+        (198, 18..=19, _) => {
+            Some("benchmarking address (198.18.0.0/15) - use AllowPrivate policy to permit")
+        }
+        (224..=239, _, _) => Some("multicast address (224.0.0.0/4) - not a unicast destination"),
+        (240..=255, _, _) => Some("reserved or broadcast address (240.0.0.0/4)"),
+        _ => None,
+    }
 }
 
 fn is_ipv6_blocked(ip: Ipv6Addr, policy: Policy) -> Option<&'static str> {
@@ -93,11 +122,22 @@ fn is_ipv6_blocked(ip: Ipv6Addr, policy: Policy) -> Option<&'static str> {
         }
     }
 
-    // Check for 6to4 (2002::/16) and NAT64 (64:ff9b::/96, 64:ff9b:1::/48) which
-    // embed an IPv4 address that the kernel routes to on 6to4 / NAT64 hosts.
+    // The local-use NAT64 prefix (RFC 8215) places the IPv4 address wherever
+    // the operator's prefix length puts it, so it cannot be extracted reliably.
+    if is_nat64_local_use(ip) {
+        return Some("local-use NAT64 address (64:ff9b:1::/48) - blocked in all policies");
+    }
+
+    // Check for 6to4 (2002::/16), NAT64 (64:ff9b::/96) and Teredo (2001::/32),
+    // which embed an IPv4 address that the host routes to when the transition
+    // mechanism is configured. A blocked embedded address blocks the IPv6 one;
+    // otherwise the IPv6 checks below still apply.
     if let Some(ipv4) = embedded_transition_ipv4(ip) {
-        if !ipv4.is_unspecified() {
-            return is_ipv4_blocked(ipv4, policy);
+        if ipv4.is_unspecified() {
+            return Some("transition address embedding 0.0.0.0 - blocked in all policies");
+        }
+        if let Some(reason) = is_ipv4_blocked(ipv4, policy) {
+            return Some(reason);
         }
     }
 
@@ -110,11 +150,55 @@ fn is_ipv6_blocked(ip: Ipv6Addr, policy: Policy) -> Option<&'static str> {
         return Some("cloud metadata endpoint - blocked in all policies");
     }
 
-    if policy == Policy::PublicOnly && is_ipv6_unique_local(ip) {
-        return Some("private address (fc00::/7) - use AllowPrivate policy to permit");
+    if policy == Policy::PublicOnly {
+        return non_public_ipv6(ip);
     }
 
     None
+}
+
+/// Why `ip` is not globally reachable, for the ranges not already blocked in
+/// all policies. Follows the IANA IPv6 Special-Purpose Address Registry.
+fn non_public_ipv6(ip: Ipv6Addr) -> Option<&'static str> {
+    if is_ipv6_unique_local(ip) {
+        return Some("private address (fc00::/7) - use AllowPrivate policy to permit");
+    }
+    let s = ip.segments();
+    match s {
+        [0x100, 0, 0, 0, ..] => Some("discard-only address (100::/64) - not publicly routable"),
+        [0x2001, 0xdb8, ..] => {
+            Some("documentation address (2001:db8::/32) - not publicly routable")
+        }
+        [0x3fff, b, ..] if b < 0x1000 => {
+            Some("documentation address (3fff::/20) - not publicly routable")
+        }
+        [0x2001, b, ..] if b < 0x200 && !is_global_ietf_assignment(ip) => {
+            Some("IETF protocol assignment (2001::/23) - not publicly routable")
+        }
+        [0x5f00, ..] => Some("segment routing SID (5f00::/16) - not publicly routable"),
+        [a, ..] if a & 0xffc0 == 0xfec0 => Some("deprecated site-local address (fec0::/10)"),
+        [a, ..] if a & 0xff00 == 0xff00 => {
+            Some("multicast address (ff00::/8) - not a unicast destination")
+        }
+        _ => None,
+    }
+}
+
+/// The globally reachable exceptions inside 2001::/23.
+fn is_global_ietf_assignment(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    let bits = u128::from(ip);
+    bits == 0x2001_0001_0000_0000_0000_0000_0000_0001 // Port Control Protocol anycast
+        || bits == 0x2001_0001_0000_0000_0000_0000_0000_0002 // TURN anycast
+        || s[1] == 3 // AMT (2001:3::/32)
+        || (s[1] == 4 && s[2] == 0x112) // AS112-v6 (2001:4:112::/48)
+        || (0x20..=0x3f).contains(&s[1]) // ORCHIDv2 and DRIP (2001:20::/27)
+}
+
+/// Check if IPv6 is in the local-use NAT64 prefix (64:ff9b:1::/48).
+fn is_nat64_local_use(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1
 }
 
 /// Check if IPv4 is a cloud metadata endpoint.
@@ -132,8 +216,8 @@ fn is_metadata_ipv4(ip: Ipv4Addr) -> bool {
     false
 }
 
-/// Extract the embedded IPv4 from 6to4 (2002::/16) and NAT64 (64:ff9b::/96 and
-/// 64:ff9b:1::/48, RFC 8215) IPv6 transition prefixes.
+/// Extract the embedded IPv4 from 6to4 (2002::/16), NAT64 well-known
+/// (64:ff9b::/96) and Teredo (2001::/32) IPv6 transition addresses.
 ///
 /// IPv4-mapped and IPv4-compatible addresses are handled separately via
 /// `Ipv6Addr::to_ipv4_mapped` and the `::/96` segment check; this covers the
@@ -151,15 +235,21 @@ fn embedded_transition_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
         ));
     }
 
-    // NAT64 well-known 64:ff9b::/96 and NAT64-discovery 64:ff9b:1::/48: the
-    // embedded IPv4 lives in the low 32 bits.
-    if s[0] == 0x64 && s[1] == 0xff9b && (s[2] == 0 || s[2] == 1) && s[3] == 0 && s[4] == 0 {
+    // NAT64 well-known 64:ff9b::/96: the embedded IPv4 lives in the low 32 bits.
+    if s[0..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
         return Some(Ipv4Addr::new(
             (s[6] >> 8) as u8,
             s[6] as u8,
             (s[7] >> 8) as u8,
             s[7] as u8,
         ));
+    }
+
+    // Teredo 2001:0::/32: the client's IPv4 is stored bit-inverted in the
+    // low 32 bits (RFC 4380).
+    if s[0] == 0x2001 && s[1] == 0 {
+        let [a, b, c, d] = (((s[6] as u32) << 16) | s[7] as u32).to_be_bytes();
+        return Some(Ipv4Addr::new(!a, !b, !c, !d));
     }
 
     None
@@ -298,9 +388,6 @@ mod tests {
     #[test]
     fn test_public_ipv6_allowed() {
         // Public IPv6 addresses should be allowed
-        let public_v6: IpAddr = "2001:db8::1".parse().unwrap();
-        assert!(is_ip_blocked(public_v6, Policy::PublicOnly).is_none());
-
         let google_dns: IpAddr = "2001:4860:4860::8888".parse().unwrap();
         assert!(is_ip_blocked(google_dns, Policy::PublicOnly).is_none());
     }
@@ -591,10 +678,14 @@ mod tests {
         assert!(is_ip_blocked("64:ff9b::a00:1".parse().unwrap(), Policy::PublicOnly).is_some());
         // 64:ff9b::a9fe:a9fe -> 169.254.169.254 (cloud metadata)
         assert!(is_ip_blocked("64:ff9b::a9fe:a9fe".parse().unwrap(), Policy::PublicOnly).is_some());
-        assert!(is_ip_blocked("64:ff9b::a9fe:a9fe".parse().unwrap(), Policy::AllowPrivate).is_some());
+        assert!(
+            is_ip_blocked("64:ff9b::a9fe:a9fe".parse().unwrap(), Policy::AllowPrivate).is_some()
+        );
         // NAT64-discovery 64:ff9b:1::/48 (RFC 8215)
         assert!(is_ip_blocked("64:ff9b:1::7f00:1".parse().unwrap(), Policy::PublicOnly).is_some());
-        assert!(is_ip_blocked("64:ff9b:1::a9fe:a9fe".parse().unwrap(), Policy::PublicOnly).is_some());
+        assert!(
+            is_ip_blocked("64:ff9b:1::a9fe:a9fe".parse().unwrap(), Policy::PublicOnly).is_some()
+        );
     }
 
     #[test]
@@ -604,5 +695,133 @@ mod tests {
         assert!(is_ip_blocked("2002:0808:0808::".parse().unwrap(), Policy::PublicOnly).is_none());
         // 64:ff9b::808:808 -> 8.8.8.8
         assert!(is_ip_blocked("64:ff9b::808:808".parse().unwrap(), Policy::PublicOnly).is_none());
+    }
+
+    fn blocked(ip: &str, policy: Policy) -> bool {
+        is_ip_blocked(ip.parse().unwrap(), policy).is_some()
+    }
+
+    #[test]
+    fn test_public_only_rejects_non_global_ipv4() {
+        // One address inside each IANA range that is not globally reachable,
+        // plus the first and last address of the reported ranges.
+        for ip in [
+            "0.1.2.3",
+            "100.64.0.0",
+            "100.64.0.1",
+            "100.127.255.255",
+            "192.0.0.1",
+            "192.0.0.170",
+            "192.0.2.1",
+            "192.88.99.1",
+            "198.18.0.0",
+            "198.18.0.1",
+            "198.19.255.255",
+            "198.51.100.1",
+            "203.0.113.1",
+            "224.0.0.1",
+            "239.255.255.255",
+            "240.0.0.1",
+            "255.255.255.255",
+        ] {
+            assert!(blocked(ip, Policy::PublicOnly), "{ip} should be blocked");
+        }
+    }
+
+    #[test]
+    fn test_public_only_allows_neighbours_of_non_global_ipv4() {
+        for ip in [
+            "1.1.1.1",
+            "100.63.255.255",
+            "100.128.0.0",
+            "192.0.0.9",
+            "192.0.0.10",
+            "192.0.3.1",
+            "198.17.255.255",
+            "198.20.0.0",
+            "223.255.255.255",
+        ] {
+            assert!(!blocked(ip, Policy::PublicOnly), "{ip} should be allowed");
+        }
+    }
+
+    #[test]
+    fn test_allow_private_permits_shared_and_benchmarking_ranges() {
+        assert!(!blocked("100.64.0.1", Policy::AllowPrivate));
+        assert!(!blocked("198.18.0.1", Policy::AllowPrivate));
+    }
+
+    #[test]
+    fn test_public_only_rejects_non_global_ipv6() {
+        for ip in [
+            "100::1",
+            "2001:2::1",
+            "2001:db8::1",
+            "3fff::1",
+            "5f00::1",
+            "fec0::1",
+            "ff02::1",
+            "ff0e::1",
+            "::ffff:100.64.0.1",
+            "64:ff9b::6440:1",
+            "2002:6440:1::",
+        ] {
+            assert!(blocked(ip, Policy::PublicOnly), "{ip} should be blocked");
+        }
+    }
+
+    #[test]
+    fn test_public_only_allows_global_ipv6_exceptions() {
+        for ip in [
+            "2001:1::1",
+            "2001:1::2",
+            "2001:3::1",
+            "2001:4:112::1",
+            "2001:20::1",
+            "2a00:1450::1",
+        ] {
+            assert!(!blocked(ip, Policy::PublicOnly), "{ip} should be allowed");
+        }
+    }
+
+    #[test]
+    fn test_nat64_local_use_blocked_in_all_policies() {
+        // The embedded IPv4 is not at a fixed offset, so the prefix is blocked.
+        assert!(blocked("64:ff9b:1:7f00:1::", Policy::PublicOnly));
+        assert!(blocked("64:ff9b:1:7f00:1::", Policy::AllowPrivate));
+    }
+
+    #[test]
+    fn test_teredo_embedded_ipv4() {
+        // Teredo stores the client IPv4 bit-inverted in the low 32 bits.
+        // !0x7f000001 = 0x80fffffe -> 127.0.0.1
+        assert!(blocked(
+            "2001:0:4136:e378:8000:63bf:80ff:fffe",
+            Policy::AllowPrivate
+        ));
+        // !0xa9fea9fe = 0x56015601 -> 169.254.169.254
+        assert!(blocked(
+            "2001:0:4136:e378:8000:63bf:5601:5601",
+            Policy::AllowPrivate
+        ));
+        // A Teredo address with a public client is still not globally
+        // reachable under PublicOnly (2001::/23).
+        assert!(blocked(
+            "2001:0:4136:e378:8000:63bf:f7f7:f7f7",
+            Policy::PublicOnly
+        ));
+        assert!(!blocked(
+            "2001:0:4136:e378:8000:63bf:f7f7:f7f7",
+            Policy::AllowPrivate
+        ));
+    }
+
+    #[test]
+    fn test_validate_sync_rejects_reported_ranges() {
+        use crate::validate_sync;
+        for url in ["http://100.64.0.1/", "http://198.18.0.1/"] {
+            let err = validate_sync(url, Policy::PublicOnly).unwrap_err();
+            assert!(err.is_blocked(), "{url}: {err}");
+        }
     }
 }

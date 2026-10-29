@@ -91,7 +91,7 @@ url_jail = { version = "0.3", features = ["fetch"] }
 
 | Policy | Allows | Blocks |
 |--------|--------|--------|
-| `PublicOnly` | Public IPs only | Private, loopback, link-local, metadata |
+| `PublicOnly` | Globally reachable IPs only | Private and other non-public ranges, loopback, link-local, metadata |
 | `AllowPrivate` | Private + public | Loopback, metadata (for internal services) |
 
 ## HTTP Client Adapters (Python)
@@ -210,11 +210,11 @@ match validate_sync("http://127.0.0.1/", Policy::PublicOnly) {
 ## What's Blocked
 
 - Cloud metadata endpoints (AWS, GCP, Azure, Alibaba)
-- Private IPs (10.x, 172.16.x, 192.168.x) with `PublicOnly`
+- With `PublicOnly`, every address that is not globally reachable per the IANA special-purpose registries: private (10.x, 172.16.x, 192.168.x, fc00::/7), shared address space (100.64.x), benchmarking (198.18.x), documentation, multicast, reserved and similar ranges
 - Loopback (127.x, ::1)
 - Link-local (169.254.x, fe80::)
 - IP encoding tricks: octal (`0177.0.0.1`), decimal (`2130706433`), hex (`0x7f000001`), short-form (`127.1`)
-- IPv4-mapped IPv6 (`::ffff:127.0.0.1`)
+- IPv4-mapped IPv6 (`::ffff:127.0.0.1`) and IPv6 transition addresses that embed an IPv4 address (6to4, NAT64, Teredo)
 
 ## Features
 

@@ -76,7 +76,7 @@ The `RecursiveUrlLoader` component in LangChain allowed attackers to access unin
 
 **How url_jail helps mitigate this**: By validating URLs against IP blocklists *after* DNS resolution, `url_jail` blocks requests to:
 - Cloud metadata endpoints (`169.254.169.254`)
-- Private network ranges (`10.x`, `172.16.x`, `192.168.x`)
+- Private and other non-public ranges (`10.x`, `172.16.x`, `192.168.x`, `100.64.x`, and every other range IANA lists as not globally reachable)
 - Loopback addresses (`127.0.0.1`, `localhost`)
 
 ### CVE-2025-2828: LangChain RequestsToolkit SSRF

@@ -69,7 +69,7 @@
 //!
 //! | Policy | Allows | Blocks |
 //! |--------|--------|--------|
-//! | [`Policy::PublicOnly`] | Public IPs only | Private, loopback, link-local, metadata |
+//! | [`Policy::PublicOnly`] | Globally reachable IPs only | Private and other non-public ranges, loopback, link-local, metadata |
 //! | [`Policy::AllowPrivate`] | Private + public | Loopback, metadata (for internal services) |
 //!
 //! ## Custom Policies
