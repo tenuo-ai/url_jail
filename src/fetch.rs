@@ -69,6 +69,16 @@ pub struct FetchResult {
 /// # }
 /// ```
 pub async fn fetch(url: &str, policy: Policy) -> Result<FetchResult, Error> {
+    fetch_with_validator(url, |url| async move { validate(&url, policy).await }).await
+}
+
+// Private transport implementation. The public API always supplies the policy
+// validator above; tests inject a controlled loopback fixture without weakening it.
+async fn fetch_with_validator<F, Fut>(url: &str, validate_url: F) -> Result<FetchResult, Error>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Validated, Error>>,
+{
     let mut current_url = url.to_string();
     let mut chain = Vec::new();
 
@@ -80,7 +90,7 @@ pub async fn fetch(url: &str, policy: Policy) -> Result<FetchResult, Error> {
             });
         }
 
-        let validated = validate(&current_url, policy).await.map_err(|e| {
+        let validated = validate_url(current_url.clone()).await.map_err(|e| {
             if chain.is_empty() {
                 e
             } else {
@@ -200,6 +210,95 @@ fn resolve_redirect_url(base: &str, location: &str) -> Result<String, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn fixture(responses: Vec<&'static str>) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for response in responses {
+                let (mut stream, _) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut request = Vec::new();
+                loop {
+                    let byte =
+                        tokio::time::timeout(std::time::Duration::from_secs(5), stream.read_u8())
+                            .await
+                            .unwrap()
+                            .unwrap();
+                    request.push(byte);
+                    assert!(request.len() < 8192);
+                    if request.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                requests.push(String::from_utf8(request).unwrap());
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+            requests
+        });
+        (port, task)
+    }
+
+    async fn fixture_validation(url: String) -> Result<Validated, Error> {
+        let parsed = url::Url::parse(&url).unwrap();
+        if parsed.host_str() != Some("fixture.invalid") {
+            return validate(&url, Policy::PublicOnly).await;
+        }
+        Ok(Validated {
+            ip: "127.0.0.1".parse().unwrap(),
+            host: "fixture.invalid".into(),
+            port: parsed.port().unwrap(),
+            url,
+            https: false,
+        })
+    }
+
+    #[tokio::test]
+    async fn http_transport_uses_validated_ip_and_follows_relative_redirect() {
+        let (port, server) = fixture(vec![
+            "HTTP/1.1 302 Found\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        ]).await;
+        let url = format!("http://fixture.invalid:{port}/start");
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            fetch_with_validator(&url, fixture_validation),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.chain.len(), 2);
+        assert!(result.chain[1].url.ends_with("/final"));
+        assert_eq!(result.response.status(), 200);
+        assert_eq!(result.response.text().await.unwrap(), "ok");
+        let requests = server.await.unwrap();
+        assert!(requests[0].starts_with("GET /start HTTP/1.1"));
+        assert!(requests[1].starts_with("GET /final HTTP/1.1"));
+        assert!(requests.iter().all(|r| r
+            .to_lowercase()
+            .contains(&format!("host: fixture.invalid:{port}"))));
+    }
+
+    #[tokio::test]
+    async fn http_transport_validates_redirect_before_connecting() {
+        let (port, server) = fixture(vec![
+            "HTTP/1.1 302 Found\r\nLocation: http://169.254.169.254/latest/meta-data/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]).await;
+        let url = format!("http://fixture.invalid:{port}/start");
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            fetch_with_validator(&url, fixture_validation),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::RedirectBlocked { .. })));
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
 
     // ==================== Basic fetch tests ====================
 

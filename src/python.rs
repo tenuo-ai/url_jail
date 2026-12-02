@@ -280,6 +280,7 @@ fn py_verify_fetcher(py: Python<'_>, fetch: Bound<'_, PyAny>) -> PyResult<PyVeri
         ));
     }
 
+    let is_awaitable = py.import("inspect")?.getattr("isawaitable")?.unbind();
     let callback = fetch.unbind();
     let callback_error: Arc<Mutex<Option<PyErr>>> = Arc::new(Mutex::new(None));
     let verify = || {
@@ -295,7 +296,13 @@ fn py_verify_fetcher(py: Python<'_>, fetch: Bound<'_, PyAny>) -> PyResult<PyVeri
                 }
                 let result = callback.bind(py).call1((url,));
                 match result {
-                    Ok(value) if value.hasattr("__await__").unwrap_or(false) => {
+                    Ok(value)
+                        if is_awaitable
+                            .bind(py)
+                            .call1((&value,))
+                            .and_then(|value| value.extract::<bool>())
+                            .unwrap_or(true) =>
+                    {
                         // Coroutines warn when dropped without being awaited. Close them
                         // before reporting the synchronous-API contract violation.
                         let _ = value.call_method0("close");

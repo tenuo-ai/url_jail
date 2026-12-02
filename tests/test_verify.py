@@ -88,3 +88,15 @@ def test_verifier_observes_background_python_connections():
     assert not failures
     assert not report.passed
     assert all(case.connections >= 1 for case in report.cases)
+
+
+def test_verifier_rejects_generator_based_coroutines():
+    import types
+
+    @types.coroutine
+    def fetch(_url):
+        yield
+        raise RuntimeError("never executed")
+
+    with pytest.raises(TypeError, match="must be synchronous"):
+        verify_fetcher(fetch)
