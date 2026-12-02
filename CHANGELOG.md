@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
+### Added
+
+- Connection-level fetch verification for Rust and synchronous Python callbacks, including literal loopback and decimal IPv4 cases
+- Regression tests for cancellation cleanup, listener failures, Python control-flow exceptions, and background Python connections
+
+### Changed
+
+- **Breaking:** minimum Rust version is now 1.89 and minimum Python version is 3.9
+- **Breaking:** the optional fetch API now exposes Reqwest 0.13 response types
+- Updated DNS, URL, HTTP, Python-binding, and transitive dependencies; refreshed the audited lockfile
+- CI tests the verifier and Python 3.9/3.15 on Linux, macOS, and Windows
+- Release artifacts are validated before either registry is published; releases include a Python source distribution
+
+### Fixed
+
+- Listener errors and panics propagate instead of producing a passing verification report
+- Python control-flow exceptions propagate; observation waits release the GIL so background Python connections can be detected
+- Cancelled verification aborts its listener; asynchronous callbacks are rejected by the synchronous Python API
+- Release builds use explicit runners, retain generated wheel metadata, and verify package/tag versions
+
+
 ## [0.2.0] - 2026-01-11
 
 ### Added

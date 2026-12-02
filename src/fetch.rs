@@ -97,6 +97,8 @@ pub async fn fetch(url: &str, policy: Policy) -> Result<FetchResult, Error> {
         // Resolver override ensures we connect to the validated IP while TLS SNI works correctly
         let client = Client::builder()
             .redirect(RedirectPolicy::none())
+            .retry(reqwest::retry::never())
+            .no_proxy()
             .resolve(
                 &validated.host,
                 SocketAddr::new(validated.ip, validated.port),

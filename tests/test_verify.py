@@ -40,3 +40,51 @@ def test_verifier_rejects_async_callbacks():
 
     with pytest.raises(TypeError, match="must be synchronous"):
         verify_fetcher(fetch)
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(7), GeneratorExit()])
+def test_verifier_propagates_control_flow_exceptions(error):
+    calls = []
+
+    def interrupt(url):
+        calls.append(url)
+        raise error
+
+    with pytest.raises(type(error)) as caught:
+        verify_fetcher(interrupt)
+    assert caught.value is error
+    assert len(calls) == 1
+
+
+def test_verifier_observes_background_python_connections():
+    import threading
+    import time
+
+    threads = []
+    failures = []
+
+    def start_connection_then_refuse(url):
+        target = urlsplit(url)
+
+        def connect():
+            try:
+                # Connect during the observer wait, after the callback returns.
+                time.sleep(0.02)
+                with socket.create_connection(("127.0.0.1", target.port), timeout=1):
+                    pass
+            except Exception as error:
+                failures.append(error)
+
+        thread = threading.Thread(target=connect)
+        threads.append(thread)
+        thread.start()
+        raise RuntimeError("background request already scheduled")
+
+    try:
+        report = verify_fetcher(start_connection_then_refuse)
+    finally:
+        for thread in threads:
+            thread.join(timeout=2)
+    assert not failures
+    assert not report.passed
+    assert all(case.connections >= 1 for case in report.cases)

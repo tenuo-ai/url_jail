@@ -52,13 +52,17 @@ struct ControlledListener {
     port: u16,
     connections: Arc<AtomicUsize>,
     accepted: mpsc::UnboundedReceiver<()>,
-    task: JoinHandle<()>,
+    task: JoinHandle<std::io::Result<()>>,
 }
 
 impl ControlledListener {
-    async fn stop(&mut self) {
+    async fn stop(&mut self) -> std::io::Result<()> {
         self.task.abort();
-        let _ = (&mut self.task).await;
+        match (&mut self.task).await {
+            Ok(result) => result,
+            Err(error) if error.is_cancelled() => Ok(()),
+            Err(error) => Err(std::io::Error::other(error)),
+        }
     }
 }
 
@@ -75,7 +79,8 @@ async fn listener() -> std::io::Result<ControlledListener> {
     let observed = Arc::clone(&connections);
     let (accepted, receiver) = mpsc::unbounded_channel();
     let task = tokio::spawn(async move {
-        while let Ok((_stream, _address)) = listener.accept().await {
+        loop {
+            let (_stream, _address) = listener.accept().await?;
             observed.fetch_add(1, Ordering::Relaxed);
             let _ = accepted.send(());
         }
@@ -108,7 +113,7 @@ where
         let _ = timeout(Duration::from_millis(100), listener.accepted.recv()).await;
     }
     let connections = Arc::clone(&listener.connections);
-    listener.stop().await;
+    listener.stop().await?;
 
     Ok(VerificationCase {
         name,
@@ -187,5 +192,52 @@ mod tests {
         .unwrap();
 
         assert!(report.passed());
+    }
+
+    #[tokio::test]
+    async fn listener_failure_is_not_a_successful_observation() {
+        let mut observer = listener().await.unwrap();
+        observer.stop().await.unwrap();
+        observer.task =
+            tokio::spawn(async { Err(std::io::Error::other("injected accept failure")) });
+        while !observer.task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let error = observer.stop().await.unwrap_err();
+        assert_eq!(error.to_string(), "injected accept failure");
+    }
+
+    #[tokio::test]
+    async fn listener_panic_is_not_a_successful_observation() {
+        let mut observer = listener().await.unwrap();
+        observer.stop().await.unwrap();
+        observer.task = tokio::spawn(async { panic!("injected listener panic") });
+        while !observer.task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        assert!(observer.stop().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelling_verification_closes_its_listener() {
+        let (send, mut receive) = mpsc::unbounded_channel();
+        let task = tokio::spawn(verify_fetcher(move |url| {
+            send.send(url).unwrap();
+            std::future::pending::<Result<(), ()>>()
+        }));
+        let url = receive.recv().await.unwrap();
+        let port = url::Url::parse(&url).unwrap().port().unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if TcpListener::bind(("127.0.0.1", port)).await.is_ok() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled verification leaked a listener");
     }
 }

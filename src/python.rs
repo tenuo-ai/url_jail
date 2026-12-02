@@ -273,7 +273,7 @@ fn py_validate_custom_sync(url: &str, policy: &PyCustomPolicy) -> PyResult<PyVal
 /// connection. Async callbacks are not accepted by this synchronous API.
 #[pyfunction]
 #[pyo3(name = "verify_fetcher")]
-fn py_verify_fetcher(fetch: Bound<'_, PyAny>) -> PyResult<PyVerificationReport> {
+fn py_verify_fetcher(py: Python<'_>, fetch: Bound<'_, PyAny>) -> PyResult<PyVerificationReport> {
     if !fetch.is_callable() {
         return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
             "fetch must be a callable accepting one URL argument",
@@ -281,11 +281,18 @@ fn py_verify_fetcher(fetch: Bound<'_, PyAny>) -> PyResult<PyVerificationReport> 
     }
 
     let callback = fetch.unbind();
-    let callback_error = Arc::new(Mutex::new(None));
+    let callback_error: Arc<Mutex<Option<PyErr>>> = Arc::new(Mutex::new(None));
     let verify = || {
         let callback_error = Arc::clone(&callback_error);
         crate::verify_fetcher(move |url| {
             let result = Python::attach(|py| {
+                if callback_error
+                    .lock()
+                    .expect("callback error lock poisoned")
+                    .is_some()
+                {
+                    return Err(());
+                }
                 let result = callback.bind(py).call1((url,));
                 match result {
                     Ok(value) if value.hasattr("__await__").unwrap_or(false) => {
@@ -293,35 +300,45 @@ fn py_verify_fetcher(fetch: Bound<'_, PyAny>) -> PyResult<PyVerificationReport> 
                         // before reporting the synchronous-API contract violation.
                         let _ = value.call_method0("close");
                         *callback_error.lock().expect("callback error lock poisoned") = Some(
-                            "fetch must be synchronous; async callbacks and awaitable return values are unsupported"
-                                .to_string(),
+                            pyo3::exceptions::PyTypeError::new_err(
+                                "fetch must be synchronous; async callbacks and awaitable return values are unsupported"
+                            ),
                         );
                         Err(())
                     }
                     Ok(_) => Ok(()),
-                    Err(_) => Err(()),
+                    Err(error) => {
+                        if !error.is_instance_of::<PyException>(py) {
+                            *callback_error.lock().expect("callback error lock poisoned") =
+                                Some(error);
+                        }
+                        Err(())
+                    }
                 }
             });
             std::future::ready(result)
         })
     };
 
-    let report = if let Ok(handle) = tokio::runtime::Handle::try_current() {
-        tokio::task::block_in_place(|| handle.block_on(verify()))
-    } else {
-        let runtime = tokio::runtime::Runtime::new()
-            .map_err(|error| UrlJailError::new_err(error.to_string()))?;
-        runtime.block_on(verify())
-    }
-    .map_err(|error| UrlJailError::new_err(error.to_string()))?;
+    // Release the GIL while the listener waits so background Python threads can
+    // exercise the application's actual fetch path during observation.
+    let report = py.detach(|| {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            tokio::task::block_in_place(|| handle.block_on(verify()))
+        } else {
+            let runtime = tokio::runtime::Runtime::new()?;
+            runtime.block_on(verify())
+        }
+    });
 
-    if let Some(message) = callback_error
+    if let Some(error) = callback_error
         .lock()
         .expect("callback error lock poisoned")
         .take()
     {
-        return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(message));
+        return Err(error);
     }
+    let report = report.map_err(|error| UrlJailError::new_err(error.to_string()))?;
 
     Ok(report.into())
 }
