@@ -167,6 +167,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn successful_fetcher_without_a_connection_fails() {
+        let report = verify_fetcher(|_| async { Ok::<(), ()>(()) })
+            .await
+            .unwrap();
+
+        assert!(!report.passed());
+        assert_eq!(report.cases.len(), 2);
+        for case in &report.cases {
+            assert!(!case.refused);
+            assert_eq!(case.connections, 0);
+            assert!(!case.passed());
+        }
+    }
+
+    #[tokio::test]
     async fn fetcher_that_connects_then_errors_fails() {
         let report = verify_fetcher(|url| async move {
             let address = url::Url::parse(&url).unwrap();
