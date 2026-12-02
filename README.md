@@ -1,5 +1,7 @@
 # url_jail
 
+Requires Rust 1.89+ or Python 3.9+.
+
 SSRF-safe URL validation for Rust and Python.
 
 ## The Problem
@@ -79,10 +81,10 @@ pip install url_jail[requests]  # or [httpx], [aiohttp], [urllib3], [all]
 
 ```toml
 [dependencies]
-url_jail = "0.2"
+url_jail = "0.3"
 
 # Enable fetch() for redirect chain validation
-url_jail = { version = "0.2", features = ["fetch"] }
+url_jail = { version = "0.3", features = ["fetch"] }
 ```
 
 ## Policies
@@ -121,6 +123,53 @@ from url_jail.adapters import safe_urllib3_pool
 pool = safe_urllib3_pool()
 response = pool.request("GET", user_url)
 ```
+
+## Verify a Rust Fetch Path
+
+The optional `verify` feature tests the asynchronous callback your application
+actually uses for untrusted URLs. A case passes only when the callback refuses
+the URL and the controlled local service observes no TCP connection.
+
+```toml
+url_jail = { version = "0.3", features = ["verify"] }
+```
+
+```rust,no_run
+use url_jail::{verify_fetcher, Policy, validate};
+
+# async fn example() -> std::io::Result<()> {
+let report = verify_fetcher(|url| async move {
+    validate(&url, Policy::PublicOnly).await.map(|_| ())
+}).await?;
+
+assert!(report.passed());
+# Ok(())
+# }
+```
+
+The initial suite covers literal loopback and decimal IPv4 forms. It proves
+only that those blocked cases do not establish a local TCP connection; it does
+not demonstrate that the callback can fetch an allowed public URL. It runs only
+against loopback and complements, rather than replaces, network egress policy.
+
+Python exposes the same Rust-backed test cases for synchronous callbacks:
+
+```python
+from url_jail import verify_fetcher
+from myapp.preview import fetch_preview
+
+report = verify_fetcher(fetch_preview)
+assert report.passed
+for case in report.cases:
+    print(case.name, case.passed, case.connections)
+```
+
+An exception after a TCP connection is not a passing result. A case passes only
+if the local listener received no TCP connection. This verifies blocked-path
+behavior, not availability of public fetches. Async callbacks are not supported
+by this synchronous API.
+
+The verifier propagates listener failures and Python control-flow exceptions. It observes connections for a bounded 100 ms after each callback; requests scheduled after that window are outside this smoke test.
 
 ## Advanced: Custom Blocklist
 
