@@ -1,6 +1,6 @@
 # Specification: `url_jail`
 
-**Version:** 0.2.0
+**Version:** 0.3.1
 
 **Tagline:** SSRF-safe URL validation for Rust and Python.
 
@@ -350,6 +350,11 @@ Minimal. HTTP client optional.
 ---
 
 ## 11. Changelog
+
+### v0.3.1
+
+- `PublicOnly` accepts only globally reachable addresses (IANA special-purpose registries)
+- IPv4 embedded in 6to4, NAT64 and Teredo addresses is checked in every policy
 
 ### v0.2.0
 

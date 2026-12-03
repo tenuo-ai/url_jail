@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-03
+
 ### Security
 
 - `Policy::PublicOnly` now accepts only globally reachable addresses, following
@@ -18,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `64:ff9b::/96`, Teredo `2001::/32`) are checked against the embedded IPv4
   address in every policy. The local-use NAT64 prefix `64:ff9b:1::/48` is
   blocked in every policy.
-- 0.1.x is no longer supported. Upgrade to 0.2.1 or later.
+- 0.2.x and earlier are no longer supported. Upgrade to 0.3.1 or later.
 
 ## [0.3.0] - 2026-12-02
 
@@ -153,6 +155,8 @@ Versions 0.1.0 through 0.1.10.
 - Redirect chain validation with `fetch()`
 - Backslash in redirect URL rejected (prevents host override via URL crate behavior)
 
-[Unreleased]: https://github.com/tenuo-ai/url_jail/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/tenuo-ai/url_jail/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/tenuo-ai/url_jail/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/tenuo-ai/url_jail/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/tenuo-ai/url_jail/compare/v0.1.10...v0.2.0
 [0.1.x]: https://github.com/tenuo-ai/url_jail/releases/tag/v0.1.10
